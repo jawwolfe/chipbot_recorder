@@ -23,7 +23,7 @@ const int WAVE_HEADER_SIZE = 44;
 I2SClass i2s;
 
 // --- Recording constraints ---
-const unsigned long recordingTimeLimit = 120000; //20 minute files is sweet spot 
+const unsigned long recordingTimeLimit = 1200000; //20 minute files is sweet spot 
 bool isRecording = false;
 unsigned long recordingStartTime = 0;
 
@@ -31,16 +31,19 @@ unsigned long recordingStartTime = 0;
 const int I2C_SDA_PIN = 8;
 const int I2C_SCL_PIN = 9;
 #define BME280_I2C_ADDR 0x76
+// Earliest believable date = when this firmware was built (minus a day of slack
+// for timezone differences on the build machine).
+const uint32_t MIN_EPOCH = DateTime(F(__DATE__), F(__TIME__)).unixtime() - 86400;
 
 // --- DAILY WAKEUP WINDOWS (in 24-hour format) --
 const int START_1_HR = 4;  // Window 1
-const int START_1_MIN = 30;
-const int STOP_1_HR = 11;    // Window 1 End
+const int START_1_MIN = 0;
+const int STOP_1_HR = 10;    // Window 1 End
 const int STOP_1_MIN = 0;
-const int START_2_HR = 11;  // Window 2 Start
-const int START_2_MIN = 10;
-const int STOP_2_HR = 20;   // Window 2 End
-const int STOP_2_MIN = 30;
+const int START_2_HR = 16;  // Window 2 Start
+const int START_2_MIN = 0;
+const int STOP_2_HR = 22;   // Window 2 End
+const int STOP_2_MIN = 0;
 
 // --- SD CARD MODULE GLOBAL DEFAULTS and VARIABLES ---
 const int SD_CS_PIN = 10;
@@ -139,53 +142,52 @@ void setLocalTimezone(float longitude, int year, int month, int day) {
     logMessage(String("Timezone configured to: ") + tzString);
 }
 
-void syncSystemTimeWithGPS() {
-    struct tm t;
-    t.tm_year = gps.date.year() - 1900;
-    t.tm_mon = gps.date.month() - 1;
-    t.tm_mday = gps.date.day();
-    t.tm_hour = gps.time.hour();
-    t.tm_min = gps.time.minute();
-    t.tm_sec = gps.time.second();
-    t.tm_isdst = 0; // GPS is pure UTC, no DST
+bool gpsTimeUsable() {
+  if (!(gps.location.isValid() && gps.date.isValid() && gps.time.isValid())) return false;
+  if (gps.date.age() > 2000 || gps.time.age() > 2000) return false;
+  if (gps.date.month() < 1 || gps.date.day() < 1) return false;
+  DateTime g(gps.date.year(), gps.date.month(), gps.date.day(),
+             gps.time.hour(), gps.time.minute(), gps.time.second());
+  return g.unixtime() >= MIN_EPOCH;
+}
 
-    // Universal way to convert UTC struct tm to Unix epoch without timegm()
-    // We temporarily clear TZ to "UTC", run mktime, then let tzset() restore it later.
-    char *old_tz = getenv("TZ");
-    std::string saved_tz = old_tz ? old_tz : "";
-    
-    setenv("TZ", "UTC0", 1);
-    tzset();
-    time_t utc_epoch = mktime(&t);
+// Sets the ESP32 system clock (UTC) and the DS3231 (local time) from GPS.
+// Returns true on success; returns false and changes nothing if the GPS
+// date/time is missing, stale, or implausible.
+bool syncSystemTimeWithGPS() {
+  if (!gpsTimeUsable()) {
+    Serial.println("GPS date/time not usable, clocks NOT adjusted");
+    logMessage("GPS date/time not usable, clocks NOT adjusted");
+    return false;
+  }
 
-    // Restore your original local timezone configuration
-    if (!saved_tz.empty()) {
-        setenv("TZ", saved_tz.c_str(), 1);
-    } else {
-        unsetenv("TZ");
-    }
-    tzset();
-    
-    // Apply the pure UTC epoch to the internal ESP32 system time
-    struct timeval tv = { .tv_sec = utc_epoch, .tv_usec = 0 };
-    settimeofday(&tv, NULL);
+  // GPS fields are pure UTC. DateTime does the calendar math with no TZ involved.
+  DateTime gpsUtc(gps.date.year(), gps.date.month(), gps.date.day(),
+                  gps.time.hour(), gps.time.minute(), gps.time.second());
+  time_t utc_epoch = (time_t)gpsUtc.unixtime();
 
-    // Convert that exact same epoch timestamp into LOCAL time components
-    // This utilizes your restored local "TZ" environment variable automatically!
-    struct tm *local_tm = localtime(&utc_epoch);
+  // Apply the UTC epoch to the ESP32 system clock
+  struct timeval tv = { .tv_sec = utc_epoch, .tv_usec = 0 };
+  settimeofday(&tv, NULL);
 
-    // Update the DS3231 RTC with the adjusted LOCAL time
-    rtc.adjust(DateTime(
-        local_tm->tm_year + 1900, 
-        local_tm->tm_mon + 1, 
-        local_tm->tm_mday, 
-        local_tm->tm_hour, 
-        local_tm->tm_min, 
-        local_tm->tm_sec
-    ));
-    
-    Serial.println("System clock (UTC) and RTC (Local) successfully synced!");
-    logMessage("System clock (UTC) and RTC (Local) successfully synced! ");
+  // Convert to LOCAL time using the TZ set by setLocalTimezone() (handles EST/EDT)
+  struct tm local_tm;
+  localtime_r(&utc_epoch, &local_tm);
+
+  int localYear = local_tm.tm_year + 1900;
+  if (localYear < 2000 || localYear > 2099) {     // RTClib stores the year in one byte
+    Serial.println("Local year out of range, RTC NOT adjusted");
+    logMessage("Local year out of range, RTC NOT adjusted");
+    return false;
+  }
+
+  // Update the DS3231 with LOCAL time
+  rtc.adjust(DateTime(localYear, local_tm.tm_mon + 1, local_tm.tm_mday,
+                      local_tm.tm_hour, local_tm.tm_min, local_tm.tm_sec));
+
+  Serial.println("System clock (UTC) and RTC (Local) successfully synced!");
+  logMessage("System clock (UTC) and RTC (Local) successfully synced!");
+  return true;
 }
 
 void printLocalTime() {
@@ -282,7 +284,7 @@ bool initRTC() {
 bool readRTC(DateTime &out) {
   for (int i = 0; i < 3; i++) {
     DateTime t = rtc.now();
-    if (t.year() >= 2020 && t.year() <= 2099 && t.month() >= 1 && t.month() <= 12 &&
+    if (t.unixtime() >= MIN_EPOCH && t.year() <= 2099 && t.month() >= 1 && t.month() <= 12 &&
         t.hour() < 24 && t.minute() < 60) {
       out = t;
       return true;
@@ -416,32 +418,21 @@ void setup() {
       }
       while (Serial1.available() > 0) {
         char c = Serial1.read();
-        if (gps.encode(c)) {
-          if (gps.location.isValid()) {
-            globalLat = gps.location.lat();
-            globalLng = gps.location.lng();
-            hasValidGpsFix = true;
-            Serial.print("Initial Coordinates: ");
-            logMessage("Initial Coordinates: ");
-            String latStr = String(globalLat, 6);
-            String longStr = String(globalLng, 6);
-            Serial.print(latStr);
-            logMessage(latStr);
-            Serial.println(longStr);
-            logMessage(longStr);
-            struct tm timeinfo;
-            if (getLocalTime(&timeinfo) && timezoneKnown) {
-                printLocalTime();
-            } else {
-                // 1. Read from your GY-NEO6MV2 module here until gps.location.isValid() and gps.time.isValid() are true
-                // 2. Once valid:
-                 float lon = gps.location.lng();
-                 setLocalTimezone(lon, gps.date.year(), gps.date.month(), gps.date.day());
-                 syncSystemTimeWithGPS();
-                 printLocalTime();
-            }
-            break; 
-          }
+        if (gps.encode(c) && gpsTimeUsable()) {
+          globalLat = gps.location.lat();
+          globalLng = gps.location.lng();
+          setLocalTimezone(globalLng, gps.date.year(), gps.date.month(), gps.date.day());
+          if (!syncSystemTimeWithGPS()) continue;   // not accepted, keep listening
+
+          hasValidGpsFix = true;
+          String latStr = String(globalLat, 6);
+          String longStr = String(globalLng, 6);
+          Serial.print("Initial Coordinates: ");
+          Serial.print(latStr); Serial.print(",");
+          Serial.println(longStr);
+          logMessage("Initial Coordinates: " + latStr + "," + longStr);
+          printLocalTime();
+          break;
         }
       }
       delay(1);
