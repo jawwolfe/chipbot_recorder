@@ -93,11 +93,14 @@ unsigned long lastBleRefresh = 0;
 // --- BAT POWER MONITORING ---
 float batteryLevel;
 const int BAT_PIN = 2;
-const float DIVIDER_RATIO = 1.365;  // 4.05V (meter) / 3.000V (ADC reading)
+const float DEFAULT_DIVIDER_RATIO = 1.365;   // 4.05V (meter) / 3.000V (ADC reading)
+float dividerRatio = DEFAULT_DIVIDER_RATIO;  // overwritten from EEPROM at boot
 
 // --- EEPROM CONSTANTS for storing device name---
 const int MAX_STRING_LENGTH = 16; 
 const int eepromAddress = 0;
+const int eepromDividerAddress = MAX_STRING_LENGTH;      // float, 4 bytes, follows the name
+const int EEPROM_SIZE = MAX_STRING_LENGTH + sizeof(float);
 const char* DEFAULT_DEVICE_NAME = "name_tbd_aww"; 
 
 // --- FILE LOGGING ---
@@ -120,6 +123,8 @@ void stopRecording();
 void appendAudioToSD();
 void writeWavHeader(File &file, int sampleRate, int bitsPerSample, int channels, int dataSize);
 void syncSystemClockFromRTC();
+float readDividerFromEEPROM(int address);
+void writeDividerToEEPROM(int address, float value);
 
 void setLocalTimezone(float longitude, int year, int month, int day) {
     char tzString[32];
@@ -377,20 +382,25 @@ void setup() {
   bool inWindow1 = (currentMinutes >= start1 && currentMinutes < stop1);
   bool inWindow2 = (currentMinutes >= start2 && currentMinutes < stop2);
 
-  if (!EEPROM.begin(MAX_STRING_LENGTH)) {
+  if (!EEPROM.begin(EEPROM_SIZE)) {
     logMessage("Failed to initialize EEPROM ");
     Serial.println("Failed to initialize EEPROM");
     return;
   }
 
-  //one time code to enter the unit id into the EEPROM as a config
+  //one time code to enter the unit id and battery divider ratio into the EEPROM as a config
   //char charBuffer[MAX_STRING_LENGTH];
   //String myString = "aw-chipbot-03.3";  
   //writeStringToEEPROM(eepromAddress, myString);
+  writeDividerToEEPROM(eepromDividerAddress, 1.365f);   // per board: meter volts / ADC pin volts
   //Serial.println("String saved successfully.");
   //String retrievedString = readStringFromEEPROM(eepromAddress);
   //Serial.print("Retrieved String: ");
   //Serial.println(retrievedString);
+  //Serial.print("Retrieved divider: ");
+  //Serial.println(readDividerFromEEPROM(eepromDividerAddress), 4);
+
+  dividerRatio = readDividerFromEEPROM(eepromDividerAddress);
 
   if (inWindow1 || inWindow2) {
     // We are supposed to be awake! Proceed to void loop()
@@ -401,6 +411,8 @@ void setup() {
     snprintf(bootLogName, sizeof(bootLogName), "/%s_%04d-%02d-%02d-%02d%02d%02d_log.txt", 
             deviceName, now.year(), now.month(), now.day(), now.hour(), now.minute(), now.second());
     currentFileName = String(bootLogName);
+    logMessage("Battery divider ratio: " + String(dividerRatio, 4));
+
     
     batteryLevel = voltageToPercent(readBatteryVoltage());
     Serial.println("Battery Level...");
@@ -652,7 +664,7 @@ float readBatteryVoltage() {
     delay(2);
   }
   float pinMillivolts = sum / (float)SAMPLES;
-  return (pinMillivolts * DIVIDER_RATIO) / 1000.0f;
+  return (pinMillivolts * dividerRatio) / 1000.0f;
 }
 
 float voltageToPercent(float v) {
@@ -854,6 +866,19 @@ void writeStringToEEPROM(int address, String data) {
   // EEPROM.put automatically loops through the char array bytes and updates them
   EEPROM.put(address, charBuffer);
   // CRITICAL FOR ESP32: Push the RAM buffer changes into actual Flash memory
+  EEPROM.commit();
+}
+
+float readDividerFromEEPROM(int address) {
+  float v;
+  EEPROM.get(address, v);
+  // Blank flash reads 0xFFFFFFFF, which is NaN; also reject anything implausible
+  if (isnan(v) || v < 0.5f || v > 5.0f) return DEFAULT_DIVIDER_RATIO;
+  return v;
+}
+
+void writeDividerToEEPROM(int address, float value) {
+  EEPROM.put(address, value);
   EEPROM.commit();
 }
 
