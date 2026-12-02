@@ -38,11 +38,11 @@ const uint32_t MIN_EPOCH = DateTime(F(__DATE__), F(__TIME__)).unixtime() - 86400
 // --- DAILY WAKEUP WINDOWS (in 24-hour format) --
 const int START_1_HR = 4;  // Window 1
 const int START_1_MIN = 0;
-const int STOP_1_HR = 10;    // Window 1 End
+const int STOP_1_HR = 9;    // Window 1 End
 const int STOP_1_MIN = 0;
-const int START_2_HR = 16;  // Window 2 Start
+const int START_2_HR = 15;  // Window 2 Start
 const int START_2_MIN = 0;
-const int STOP_2_HR = 22;   // Window 2 End
+const int STOP_2_HR = 20;   // Window 2 End
 const int STOP_2_MIN = 0;
 
 // --- SD CARD MODULE GLOBAL DEFAULTS and VARIABLES ---
@@ -93,7 +93,7 @@ unsigned long lastBleRefresh = 0;
 // --- BAT POWER MONITORING ---
 float batteryLevel;
 const int BAT_PIN = 2;
-const float DEFAULT_DIVIDER_RATIO = 1.365;   // 4.05V (meter) / 3.000V (ADC reading)
+const float DEFAULT_DIVIDER_RATIO = 1.365;   // 4.05V (meter) / 3.000V (ADC reading) CB3.3 1.345, CB1/CB2 default
 float dividerRatio = DEFAULT_DIVIDER_RATIO;  // overwritten from EEPROM at boot
 
 // --- EEPROM CONSTANTS for storing device name---
@@ -390,9 +390,9 @@ void setup() {
 
   //one time code to enter the unit id and battery divider ratio into the EEPROM as a config
   //char charBuffer[MAX_STRING_LENGTH];
-  //String myString = "aw-chipbot-03.3";  
+  //String myString = "aw-chipbot-03-3";  
   //writeStringToEEPROM(eepromAddress, myString);
-  writeDividerToEEPROM(eepromDividerAddress, 1.365f);   // per board: meter volts / ADC pin volts
+  //writeDividerToEEPROM(eepromDividerAddress, 1.365f);   // per board: meter volts / ADC pin volts
   //Serial.println("String saved successfully.");
   //String retrievedString = readStringFromEEPROM(eepromAddress);
   //Serial.print("Retrieved String: ");
